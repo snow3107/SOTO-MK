@@ -74,12 +74,17 @@ class Manoeuvre_Inertielle:
     def Appliquer(self, etat_astro:Etat_Astro, mu, t_m):
         # Propagation jusqu'à t_m
         etat_prop = prop.Predire_Etat(etat_astro, mu, t_m)
+        
         if self.Est_Nulle() :
             return etat_prop
+        
         r = np.array([etat_prop.x, etat_prop.y, etat_prop.z])
         v = np.array([etat_prop.vx, etat_prop.vy, etat_prop.vz])
 
-        dv_rad, dv_prog, dv_norm = sysco.inertiel_vers_RTN(r, v, self.dv_vec)
-        manoeuvre = Manoeuvre(dv_rad, dv_prog, dv_norm)
+        # Application
+        v_new = v + self.dv_vec
 
-        return manoeuvre.Appliquer(etat_prop, mu, 0)
+        return Etat_Astro.Etat_av_Descartes(
+            r[0], r[1], r[2],
+            v_new[0], v_new[1], v_new[2]
+        )

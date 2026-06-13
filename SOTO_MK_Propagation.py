@@ -4,8 +4,8 @@ from SOTO_MK_Etats import Etat_Astro
 import SOTO_MK_Sys_Coordonnees as sysco
 
 def Orbite_av_Etat(etat_astro:Etat_Astro, mu) :
-    r = np.array([etat_astro.x, etat_astro.y, etat_astro.z])
-    v = np.array([etat_astro.vx, etat_astro.vy, etat_astro.vz])
+    r = np.array([etat_astro.x, etat_astro.y, etat_astro.z]).astype(np.float64)
+    v = np.array([etat_astro.vx, etat_astro.vy, etat_astro.vz]).astype(np.float64)
 
     r_norm = np.linalg.norm(r)
 
@@ -41,7 +41,11 @@ def Orbite_av_Etat(etat_astro:Etat_Astro, mu) :
     return Orbite(e, h_norm, i, Omega, omega)
 
 
-def Predire_Etat(etat_astro:Etat_Astro, mu, dt, tol=1e-10, max_iter=1e2, orbite=None, params={}, show=False):
+def Predire_Etat(etat_astro:Etat_Astro, mu, dt, tol=1e-14, max_iter=1e4, orbite=None, params={}):
+
+    # Si on ne prédit rien : on renvoie l'état
+    if dt == 0.0 :
+        return etat_astro.copie()
 
     # Calcul de l'orbite
     orb = Orbite_av_Etat(etat_astro, mu) if type(orbite) != Orbite else orbite.copie()
@@ -54,8 +58,8 @@ def Predire_Etat(etat_astro:Etat_Astro, mu, dt, tol=1e-10, max_iter=1e2, orbite=
 
 
     # Mise en vecteur de l'état
-    r_vec = np.array([etat_astro.x, etat_astro.y, etat_astro.z])
-    v_vec = np.array([etat_astro.vx, etat_astro.vy, etat_astro.vz])
+    r_vec = np.array([etat_astro.x, etat_astro.y, etat_astro.z]).astype(np.float64)
+    v_vec = np.array([etat_astro.vx, etat_astro.vy, etat_astro.vz]).astype(np.float64)
 
     r = etat_astro.r
 
@@ -153,7 +157,11 @@ def Predire_Etat(etat_astro:Etat_Astro, mu, dt, tol=1e-10, max_iter=1e2, orbite=
     
     # --- CAS 4 : CIRCULAIRE ---
     else :
+        iter = 0
         nu = nu0 + 2*np.pi*(dt/t_periode)
+    
+    # if iter == max_iter :
+    #     print("PREDICTION : DEPASSEMENT")
 
     # Calcul du rayon
     # Cas classique
@@ -177,8 +185,8 @@ def Predire_Etat(etat_astro:Etat_Astro, mu, dt, tol=1e-10, max_iter=1e2, orbite=
 
     Q = sysco.Matrice_Rotation(Omega, i, omega)
 
-    r_final = Q @ np.array([x_orb, y_orb, z_orb])
-    v_final = Q @ np.array([vx_orb, vy_orb, vz_orb])
+    r_final = Q @ np.array([x_orb, y_orb, z_orb]).astype(np.float64)
+    v_final = Q @ np.array([vx_orb, vy_orb, vz_orb]).astype(np.float64)
 
     # Valeur de retour
     etat_final = Etat_Astro.Etat_av_Descartes(
@@ -192,15 +200,13 @@ def Predire_Trajectoire(etat_astro:Etat_Astro, mu, dt, tol=1e-10, max_iter=1e3, 
     # Calcul de l'orbite
     orb = Orbite_av_Etat(etat_astro, mu)
     params = orb.completer(mu)
-    # if orb.Est_Hyperbolique():
-    #     print("PREDICTION : ORBITE HYPERBOLIQUE")
 
     # Interpolation des temps
     temps = np.linspace(0, dt, int(nvals) + 1)
     Etats_liste = [None for _ in range(int(nvals)+1)]
     Etats_liste[0] = etat_astro.copie()
     for i in range(int(nvals)) :
-        Etats_liste[i+1] = Predire_Etat(etat_astro.copie(), mu, temps[i+1], tol=tol, max_iter=max_iter, orbite=orb, params=params)
+        Etats_liste[i+1] = Predire_Etat(Etats_liste[i].copie(), mu, temps[i+1] - temps[i], tol=tol, max_iter=max_iter, orbite=orb, params=params)
     
     # Construction d'un dictionnaire pour les résultats
     x_res = np.zeros_like(Etats_liste, np.float64)

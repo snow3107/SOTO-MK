@@ -4,88 +4,145 @@ from SOTO_MK_Manoeuvres import Manoeuvre, Manoeuvre_Inertielle
 import SOTO_MK_Propagation as prop
 import matplotlib.pyplot as plt
 
-def Trajet_Transfert(etat_initial:Etat_Astro, manoeuvres, mu, planning, nvals=1e3, options={}):
+
+def Corriger_Planning(manoeuvres, planning, t_f=np.inf) :
+    planning_loc = np.array(planning).astype(np.float64)
+    pts_crit_c = planning_loc <= t_f
+    planning_c = planning_loc[pts_crit_c]
+    manoeuvres_c = [manoeuvres[pt] for pt in pts_crit_c]
+    return manoeuvres_c, planning_c
+
+
+def Segmenter(t_i, t_f, planning, nvals=1e3) :
+    # Filtrage
+    planning_loc = np.asarray(planning).astype(np.float64)
+    pts = planning_loc[(planning_loc >= t_i) & (planning_loc <= t_f)]
+
+    if np.shape(pts)[0] == 0 :
+        return np.linspace(t_i, t_f, int(nvals))
+
+    # Ajout des bornes
+    pts = np.unique(np.concatenate(([t_i], pts, [t_f])))
+
+    if np.shape(pts)[0] == 1 :
+        return np.linspace(t_i, t_f, int(nvals))
+
+    # Nombre de points à répartir : au moins 1 par segment
+    n_seg = len(pts) - 1 # > 1
+    n_libres = max(int(nvals) - n_seg - 1, n_seg + 1)
+
+    # Longueur de chaque intervalles et longueur totale
+    L_intervalles = pts[1:] - pts[:-1]
+    L_tot = np.sum(L_intervalles)
+
+    # Nombre de points par intervalle (proportionnel)
+    n_pts_seg = np.floor(n_libres * L_intervalles / L_tot).astype(int)
+
+    # Ajustement pour atteindre exactement n_libres
+    while np.sum(n_pts_seg) < n_libres:
+        i = np.argmax(L_intervalles - n_pts_seg * (L_tot / n_libres))
+        n_pts_seg[i] += 1
+
+    # Construction de la grille
+    grid = []
+
+    for i in range(len(L_intervalles)):
+        a, b = pts[i], pts[i+1]
+        k = n_pts_seg[i]
+
+        # Points internes (sans inclure b)
+        if k > 0:
+            sub = np.linspace(a, b, k+2, endpoint=False)[1:]
+            grid.extend(sub)
+
+        grid.append(b)
+
+    # 6. Nettoyage final
+    grid = np.array(grid).astype(np.float64)
+    grid = np.unique(grid)
+
+    return grid
+
+
+def Trajet_Transfert(etat_initial:Etat_Astro, manoeuvres, mu, planning, nvals=1e3, t_f=np.inf, options={}):
     # Extraction des options
     t_ref = options.get("t_max", 10*3.154e7) # Durée de référence (pour les orbites non périodiques) - égale à 10 an par défaut
+    t_f_fini = t_f if np.isfinite(t_f) else t_ref
 
-    # On ajoute une manoeuvre nulle pour le parcours
-    manoeuvres_local = manoeuvres + [Manoeuvre.Manoeuvre_nulle()]
-    planning_local = np.concatenate([planning, [planning[-1] + t_ref]])
+    # Correction du planning
+    manoeuvres_c, planning_c = Corriger_Planning(manoeuvres, planning, t_f)
+
+    # Discrétisation du temps de simulation
+    t_evals = Segmenter(0, t_f_fini, planning_c, nvals=nvals)
+    t_evals = np.array(t_evals).astype(np.float64)
 
     # Initialisation des positions d'orbites
-    orbites = [None for _ in range(len(manoeuvres_local))]
+    orbites = [None for _ in range(len(manoeuvres_c)+1)]
 
     # Initialisation de la trajectoire réelle
-    traj_x = [None for _ in range(len(manoeuvres_local))]
-    traj_y = [None for _ in range(len(manoeuvres_local))]
-    traj_z = [None for _ in range(len(manoeuvres_local))]
+    traj_x = np.zeros_like(t_evals)
+    traj_y = np.zeros_like(t_evals)
+    traj_z = np.zeros_like(t_evals)
 
     # Initialisation des vitesses sur la trajectoire réelle
-    traj_vx = [None for _ in range(len(manoeuvres_local))]
-    traj_vy = [None for _ in range(len(manoeuvres_local))]
-    traj_vz = [None for _ in range(len(manoeuvres_local))]
+    traj_vx = np.zeros_like(t_evals)
+    traj_vy = np.zeros_like(t_evals)
+    traj_vz = np.zeros_like(t_evals)
 
     # Initialisation des points critiques
-    pts_crit = np.zeros((len(manoeuvres_local), 3))
+    pts_crit = np.zeros((len(manoeuvres_c)+1, 3))
+    pts_crit[0] = np.array([etat_initial.x, etat_initial.y, etat_initial.z])
 
-    # Parcours du transfert
-    etat = etat_initial.copie()
-    t_courant = 0.0
-    for i, m in enumerate(manoeuvres_local) :
-        # Inscription de la position courante dans les points critiques
-        pts_crit[i,:] = np.array([etat.x, etat.y, etat.z])
-
-        # Extraction des trajectoires
+    # On défini une fonction locale pour noter les orbites dans 'orbites' :
+    def noter_orbite(etat, i):
         orb = prop.Orbite_av_Etat(etat, mu)
         infos_orb = orb.completer(mu)
-
-        # Définition des durées de simulation
+        # Définition des durées de simulation d'orbite
         if orb.Est_Periodique() :
-            dt = planning_local[i] - t_courant if i < len(manoeuvres) else infos_orb['t_periode']
             t_orb = infos_orb['t_periode']
         else :
-            dt = planning_local[i] - t_courant if i < len(manoeuvres) else t_ref
+            dt = 2*(planning_c[i+1] - planning_c[i]) if i+1 < len(manoeuvres_c) else t_ref
             t_orb = max(dt, t_ref)
-        # if orb.Est_Parabolique() :
-        #     print("ORBITE PARABOLIQUE")
-        # elif orb.Est_Hyperbolique() :
-        #     print("ORBITE HYPERBOLIQUE")
-        #     print(orb.i)
-        #     print(etat)
-        #     print(prop.Predire_Etat(etat, mu, dt, show=True))
-        #     print(m)
-        # elif orb.Est_Elliptique_strict() :
-        #     print("ORBITE ELLIPTIQUE")
-        # else :
-        #     print(f"ORBITE CIRCULAIRE")
+        traj_orb = prop.Predire_Trajectoire(etat.copie(), mu, t_orb, max_iter=1e3, nvals=nvals)[1]
+        orbites[i] =  traj_orb
+
+    # Initialisation du parcours
+    etat = etat_initial.copie()             # Etat courant
+    etat0 = etat.copie()                    # Etat post-manoeuvre
+    num_manoeuvre = 0                       # On compte le nombre de manoeuvres effectuées
+    noter_orbite(etat0, num_manoeuvre)      # Inscription de la trajectoire orbitale initiale
+    t_crit = 0.0                            # Temps critique précédent
+    # Parcours du transfert
+    for i, t in enumerate(t_evals) :
+        # On propage au temps suivant
+        etat = prop.Predire_Etat(etat0.copie(), mu, t - t_crit)
+
+        if t in planning_c : # Si on atteint une manoeuvre : on l'applique
+            # On applique la manoeuvre
+            etat = manoeuvres_c[num_manoeuvre].Appliquer(etat.copie(), mu, 0)
+
+            # On met à jour les variables
+            num_manoeuvre += 1
+            etat0 = etat.copie()
+            t_crit = t
+
+            # On note la nouvelle trajectoire d'orbite post-manoeuvre
+            noter_orbite(etat0, num_manoeuvre)
+
+            # On note le point critique :
+            pts_crit[num_manoeuvre,:] = np.array([etat.x, etat.y, etat.z])
         
-        # Inscription de la trajectoire de l'orbite dans la liste associée
-        traj_orb = prop.Predire_Trajectoire(etat, mu, t_orb, tol=1e-10, max_iter=1e3, nvals=nvals)[1] if t_orb > 0 else np.array([])
-        orbites[i] = traj_orb
-
-        # Inscription de la trajectoire partielle dans le trajectoire totale
-        traj = prop.Predire_Trajectoire(etat, mu, dt, tol=1e-10, max_iter=1e3, nvals=nvals)[1] if dt > 0 else np.array([])
-        traj_x[i] = traj['x'] if dt > 0 else np.array([])
-        traj_y[i] = traj['y'] if dt > 0 else np.array([])
-        traj_z[i] = traj['z'] if dt > 0 else np.array([])
-        traj_vx[i] = traj['vx'] if dt > 0 else np.array([])
-        traj_vy[i] = traj['vy'] if dt > 0 else np.array([])
-        traj_vz[i] = traj['vz'] if dt > 0 else np.array([])
-
-        # print(f"{etat}\n")
-        # print(f"{orb.completer(mu)}\n")
-        etat = m.Appliquer(etat.copie(), mu, dt)
-        # if orb.Est_Hyperbolique() :
-        #     print(etat)
-        t_courant = planning_local[i]
+        # Extraction des données parcourrues
+        traj_x[i], traj_y[i], traj_z[i] = etat.x, etat.y, etat.z
+        traj_vx[i], traj_vy[i], traj_vz[i] = etat.vx, etat.vy, etat.vz
 
     traj_f = {
-        'x' : np.concatenate(traj_x),
-        'y' : np.concatenate(traj_y),
-        'z' : np.concatenate(traj_z),
-        'vx' : np.concatenate(traj_vx),
-        'vy' : np.concatenate(traj_vy),
-        'vz' : np.concatenate(traj_vz)
+        'x' : traj_x,
+        'y' : traj_y,
+        'z' : traj_z,
+        'vx' : traj_vx,
+        'vy' : traj_vy,
+        'vz' : traj_vz
         }
 
     return traj_f, pts_crit, orbites
@@ -103,8 +160,8 @@ def Afficher_Transfert(etat_initial:Etat_Astro, manoeuvres, mu, planning, nvals=
     ax = fig.add_subplot(111, projection='3d', facecolor='black')
     ax.plot(traj['x'], traj['y'], traj['z'], "+-", color='cyan', label="Trajectoire du transfert")
     for i, orb in enumerate(orbites) :
-        ax.plot(pts_crit[i, 0], pts_crit[i, 1], pts_crit[i, 2], '*', label=f"Point critique n°{i}")
         ax.plot(orb['x'], orb['y'], orb['z'], '--', label=f"Orbite étape {i}")
+        ax.plot(pts_crit[i, 0], pts_crit[i, 1], pts_crit[i, 2], '*', label=f"Point critique n°{i}")
 
     # Tracer le corps central
     ax.scatter(0, 0, 0, color='yellow', s=100, label=nom_ref)
